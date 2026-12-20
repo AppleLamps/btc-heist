@@ -46,24 +46,33 @@ The binary is written to `bin/btc-heist`.
 ./bin/btc-heist
 ```
 
-By default it uses all available CPU cores, runs both BIP39 mnemonic search and raw private-key search, and checks 50 derived addresses per mnemonic. Progress is printed every 5 seconds:
+By default it uses all available CPU cores, splits workers between raw keys and mnemonics (favoring raw), and checks 128 derived addresses per mnemonic. Progress is printed every 5 seconds:
 
 ```
 [5s] 42301 keys/s  total: 211505  matched: 0
 ```
 
+For maximum keys/s, use raw-only mode and skip legacy uncompressed checks:
+
+```bash
+./bin/btc-heist -mode raw -uncompressed=false
+```
+
 ## Options
 
 ```
-  -c int        number of CPU cores to use (default: all cores)
-  -f string     file containing BTC addresses (default: Bitcoin_addresses_LATEST.txt)
-  -mode string  search mode: both, mnemonic, or raw (default: both)
-  -n uint       addresses to check per mnemonic (default: 50)
-  -o string     output file for found keys (default: found_keys.txt)
-  -version      print version and exit
+  -c int             number of CPU cores to use (default: all cores)
+  -f string          file containing BTC addresses (default: Bitcoin_addresses_LATEST.txt)
+  -mode string       search mode: both, mnemonic, or raw (default: both)
+  -mnemonic-cores int mnemonic workers in both mode (0 = auto, ~1/3 of -c)
+  -raw-cores int     raw-key workers in both mode (0 = auto, rest of -c)
+  -n uint            addresses to check per mnemonic (default: 128)
+  -uncompressed      also check uncompressed P2PKH for raw keys (default: true)
+  -o string          output file for found keys (default: found_keys.txt)
+  -version           print version and exit
 ```
 
-Use `-mode mnemonic` or `-mode raw` when you want to dedicate all worker goroutines to one strategy (roughly doubles throughput for that path vs splitting workers across both).
+In `both` mode, worker counts are weighted toward raw key search (cheaper per key). Use `-mode raw` or `-mode mnemonic` to dedicate every core to one strategy.
 
 ## Output
 

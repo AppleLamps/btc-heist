@@ -250,7 +250,8 @@ func TestDeriveAddresses_MainnetAddressFormat(t *testing.T) {
 func TestDeriveHashesInto_MatchesDeriveAddresses(t *testing.T) {
 	const n = 5
 	net := &chaincfg.MainNetParams
-	hashes, err := deriveHashesInto(abandonMnemonic, "", make([]addrHash, 0, n), net)
+	hasher := newHash160Hasher()
+	hashes, err := deriveHashesInto(abandonMnemonic, "", make([]addrHash, 0, n), net, &hasher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,12 +278,13 @@ func TestDeriveHashesInto_SliceReset(t *testing.T) {
 	net := &chaincfg.MainNetParams
 	out := make([]addrHash, 0, n)
 
-	first, err := deriveHashesInto(abandonMnemonic, "", out, net)
+	hasher := newHash160Hasher()
+	first, err := deriveHashesInto(abandonMnemonic, "", out, net, &hasher)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Pass the full slice back reset to len 0 — deriveHashesInto should overwrite it.
-	second, err := deriveHashesInto(abandonMnemonic, "", first[:0], net)
+	second, err := deriveHashesInto(abandonMnemonic, "", first[:0], net, &hasher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +413,7 @@ func TestRawKeyWorker_RespectsQuit(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		rawKeyWorker(publist, filter, matches, quit)
+		rawKeyWorker(publist, filter, matches, true, quit)
 	}()
 
 	time.Sleep(10 * time.Millisecond)
@@ -439,7 +441,7 @@ func TestRawKeyWorker_IncrementsCounter(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		rawKeyWorker(publist, filter, matches, quit)
+		rawKeyWorker(publist, filter, matches, true, quit)
 	}()
 
 	deadline := time.Now().Add(30 * time.Second)
@@ -683,7 +685,8 @@ func TestWorker_DetectsMatch(t *testing.T) {
 	}
 
 	// Derive hashes and check them against the publist (same code path as worker).
-	hashes, err := deriveHashesInto(abandonMnemonic, "", make([]addrHash, 0, 3), net)
+	hasher := newHash160Hasher()
+	hashes, err := deriveHashesInto(abandonMnemonic, "", make([]addrHash, 0, 3), net, &hasher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,6 +716,25 @@ func TestWorker_DetectsMatch(t *testing.T) {
 	}
 }
 
+func TestWorkerCounts(t *testing.T) {
+	raw, mn := workerCounts(modeRaw, 8, 0, 0)
+	if raw != 8 || mn != 0 {
+		t.Fatalf("raw mode: got raw=%d mn=%d", raw, mn)
+	}
+	raw, mn = workerCounts(modeMnemonic, 8, 0, 0)
+	if raw != 0 || mn != 8 {
+		t.Fatalf("mnemonic mode: got raw=%d mn=%d", raw, mn)
+	}
+	raw, mn = workerCounts(modeBoth, 6, 0, 0)
+	if raw != 6 || mn != 6 {
+		t.Fatalf("both auto: got raw=%d mn=%d", raw, mn)
+	}
+	raw, mn = workerCounts(modeBoth, 6, 4, 2)
+	if raw != 4 || mn != 2 {
+		t.Fatalf("both custom: got raw=%d mn=%d", raw, mn)
+	}
+}
+
 // ── benchmarks ───────────────────────────────────────────────────────────────
 
 func BenchmarkDeriveAddresses(b *testing.B) {
@@ -724,9 +746,10 @@ func BenchmarkDeriveAddresses(b *testing.B) {
 func BenchmarkDeriveHashesInto_Reuse(b *testing.B) {
 	out := make([]addrHash, 0, defaultAddressesPerSeed)
 	net := &chaincfg.MainNetParams
+	hasher := newHash160Hasher()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		out, _ = deriveHashesInto(abandonMnemonic, "", out[:0], net)
+		out, _ = deriveHashesInto(abandonMnemonic, "", out[:0], net, &hasher)
 	}
 }
 

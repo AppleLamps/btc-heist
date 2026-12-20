@@ -14,48 +14,48 @@ LDFLAGS += -X '$(PKG).version=$(VERSION)' -X '$(PKG).commit=$(COMMIT)'
 .PHONY: build test clean mod fetch
 
 build: ## Builds btc-heist for your current platform
-	go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME} main.go
+	go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME} .
 
 build-prod: ## Builds btc-heist for your current platform with production flags
-	go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME} main.go
+	go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME} .
 
 build-darwin: ## Builds btc-heist for darwin
 	@printf "%s\n" "==== Building for Darwin ====="
-	env GOOS=darwin GOARCH=arm64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_darwin_arm64 main.go
-	env GOOS=darwin GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_darwin_amd64 main.go
+	env GOOS=darwin GOARCH=arm64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_darwin_arm64 .
+	env GOOS=darwin GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_darwin_amd64 .
 	lipo -create -output bin/${BINARY_NAME}_darwin bin/${BINARY_NAME}_darwin_arm64 bin/${BINARY_NAME}_darwin_amd64
 
 build-darwin-amd64-prod: ## Builds btc-heist for darwin amd64 with production flags
 	@printf "%s\n" "==== Building for Darwin amd64 (Production) ====="
-	env GOOS=darwin GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_darwin_amd64 main.go
+	env GOOS=darwin GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_darwin_amd64 .
 
 build-darwin-arm64-prod: ## Builds btc-heist for darwin arm64 with production flags
 	@printf "%s\n" "==== Building for darwin arm64 (Production) ====="
-	env GOOS=darwin GOARCH=arm64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_darwin_arm64 main.go
+	env GOOS=darwin GOARCH=arm64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_darwin_arm64 .
 
 build-linux-arm64: ## Builds btc-heist for linux arm64
 	@printf "%s\n" "==== Building for linux arm64 ====="
-	env GOOS=linux GOARCH=arm64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_linux_arm64 main.go
+	env GOOS=linux GOARCH=arm64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_linux_arm64 .
 
 build-linux-arm64-prod: ## Builds btc-heist for linux arm64 with production flags
 	@printf "%s\n" "==== Building for linux arm64 (Production) ====="
-	env GOOS=linux GOARCH=arm64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_linux_arm64 main.go
+	env GOOS=linux GOARCH=arm64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_linux_arm64 .
 
 build-linux-amd64: ## Builds btc-heist for linux amd64
 	@printf "%s\n" "==== Building for linux amd64 ====="
-	env GOOS=linux GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_linux_amd64 main.go
+	env GOOS=linux GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_linux_amd64 .
 
 build-linux-amd64-prod: ## Builds btc-heist for linux amd64 with production flags
 	@printf "%s\n" "==== Building for linux amd64 (Production) ====="
-	env GOOS=linux GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_linux_amd64 main.go
+	env GOOS=linux GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_linux_amd64 .
 
 build-windows-amd64: ## Builds btc-heist for windows amd64
 	@printf "%s\n" "==== Building for windows amd64 ====="
-	env GOOS=windows GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_windows_amd64 main.go
+	env GOOS=windows GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME}_windows_amd64 .
 
 build-windows-amd64-prod: ## Builds btc-heist for windows amd64 with production flags
 	@printf "%s\n" "==== Building for windows amd64 (Production) ====="
-	env GOOS=windows GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_windows_amd64 main.go
+	env GOOS=windows GOARCH=amd64 go build $(EXTRA_BUILD_FLAGS) -ldflags="${LDFLAGS}" -o bin/${BINARY_NAME}_windows_amd64 .
 
 build-all: build-darwin build-linux-arm64 build-linux-amd64 build-windows-amd64 ## Builds btc-heist for all platforms
 
