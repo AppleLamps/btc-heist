@@ -59,11 +59,18 @@ const (
 	// defaultAddressesPerSeed amortises the expensive PBKDF2 seed derivation
 	// across multiple child addresses. Each extra derive is cheap (HMAC-SHA512
 	// + point addition) compared to the 2048-round PBKDF2 in NewSeed.
-	defaultAddressesPerSeed = 50
+	defaultAddressesPerSeed = 128
 
 	// counterFlushInterval is how many address checks a worker accumulates
 	// locally before flushing to the shared atomics, reducing contention.
-	counterFlushInterval = 1_000
+	counterFlushInterval = 8_192
+
+	// quitPollInterval is how often workers check for shutdown (hot loop runs
+	// otherwise to avoid select overhead on every iteration).
+	quitPollInterval = 4096
+
+	// rawBatchSize is how many private keys each raw worker derives per inner loop.
+	rawBatchSize = 32
 )
 
 var (
@@ -255,7 +262,7 @@ func loadAddresses(filename string) (map[addrHash]struct{}, *bloom.BloomFilter, 
 //  1. bip39.NewSeed  — PBKDF2 (2048 × HMAC-SHA512): the dominant cost, ~1–5 ms
 //  2. NewMaster + 4 hardened Derives for m/44'/0'/0'/0
 //  3. n non-hardened child Derives + Hash160 (~0.05 ms each)
-func deriveHashesInto(mnemonic, passphrase string, out []addrHash, net *chaincfg.Params) ([]addrHash, error) {
+func deriveHashesInto(mnemonic, passphrase string, out []addrHash, net *chaincfg.Params, hasher *hash160Hasher) ([]addrHash, error) {
 	seed := bip39.NewSeed(mnemonic, passphrase)
 
 	masterKey, err := hdkeychain.NewMaster(seed, net)
@@ -290,9 +297,8 @@ func deriveHashesInto(mnemonic, passphrase string, out []addrHash, net *chaincfg
 		if err != nil {
 			return out, err
 		}
-		h := btcutil.Hash160(pub.SerializeCompressed())
 		var hash addrHash
-		copy(hash[:], h)
+		hasher.write(pub.SerializeCompressed(), &hash)
 		out = append(out, hash)
 	}
 	return out, nil
@@ -301,7 +307,8 @@ func deriveHashesInto(mnemonic, passphrase string, out []addrHash, net *chaincfg
 // deriveAddresses is a convenience wrapper around deriveHashesInto that returns
 // base58-encoded P2PKH address strings. Used by tests and one-off callers.
 func deriveAddresses(mnemonic, passphrase string, n uint32, net *chaincfg.Params) ([]string, error) {
-	hashes, err := deriveHashesInto(mnemonic, passphrase, make([]addrHash, 0, n), net)
+	hasher := newHash160Hasher()
+	hashes, err := deriveHashesInto(mnemonic, passphrase, make([]addrHash, 0, n), net, &hasher)
 	if err != nil {
 		return nil, err
 	}
@@ -332,6 +339,7 @@ func worker(
 	net := &chaincfg.MainNetParams
 	rng := newFastRNG()
 	entropy := make([]byte, 16) // 128-bit entropy for 12-word BIP39 mnemonic
+	hasher := newHash160Hasher()
 
 	// Pre-allocate once; deriveHashesInto reuses the backing array every iteration.
 	addrs := make([]addrHash, 0, numAddresses)
@@ -342,12 +350,16 @@ func worker(
 		atomic.AddUint64(&keysMatched, localMatched)
 	}()
 
+	iter := 0
 	for {
-		select {
-		case <-quit:
-			return
-		default:
+		if iter%quitPollInterval == 0 {
+			select {
+			case <-quit:
+				return
+			default:
+			}
 		}
+		iter++
 
 		rng.Read(entropy)
 		mnemonic, err := bip39.NewMnemonic(entropy)
@@ -355,21 +367,17 @@ func worker(
 			continue
 		}
 
-		addrs, err = deriveHashesInto(mnemonic, "", addrs, net)
+		addrs, err = deriveHashesInto(mnemonic, "", addrs, net, &hasher)
 		if err != nil {
 			continue
 		}
 
 		for _, h := range addrs {
 			localChecked++
-			// Two-stage lookup: cheap Bloom filter first, then exact map check.
-			if filter.Test(h[:]) {
-				if _, ok := publist[h]; ok {
-					localMatched++
-					// Only encode the address to base58 on match (astronomically rare).
-					addr, _ := btcutil.NewAddressPubKeyHash(h[:], net)
-					matches <- fmt.Sprintf("mnemonic=%s address=%s\n", mnemonic, addr.EncodeAddress())
-				}
+			if lookup(h, publist, filter) {
+				localMatched++
+				addr, _ := btcutil.NewAddressPubKeyHash(h[:], net)
+				matches <- fmt.Sprintf("mnemonic=%s address=%s\n", mnemonic, addr.EncodeAddress())
 			}
 		}
 
@@ -394,10 +402,12 @@ func rawKeyWorker(
 	publist map[addrHash]struct{},
 	filter *bloom.BloomFilter,
 	matches chan<- string,
+	checkUncompressed bool,
 	quit <-chan struct{},
 ) {
 	net := &chaincfg.MainNetParams
 	rng := newFastRNG()
+	hasher := newHash160Hasher()
 
 	var localChecked, localMatched uint64
 	defer func() {
@@ -406,42 +416,41 @@ func rawKeyWorker(
 	}()
 
 	privBytes := make([]byte, 32)
+	var hashComp, hashUncomp addrHash
 
+	iter := 0
 	for {
-		select {
-		case <-quit:
-			return
-		default:
+		if iter%quitPollInterval == 0 {
+			select {
+			case <-quit:
+				return
+			default:
+			}
 		}
+		iter++
 
-		rng.Read(privBytes)
-		privKey, pubKey := btcec.PrivKeyFromBytes(privBytes)
+		for b := 0; b < rawBatchSize; b++ {
+			rng.Read(privBytes)
+			privKey, pubKey := btcec.PrivKeyFromBytes(privBytes)
 
-		// Compressed address (most common post-2013).
-		hComp := btcutil.Hash160(pubKey.SerializeCompressed())
-		var hashComp addrHash
-		copy(hashComp[:], hComp)
-		localChecked++
-		if filter.Test(hashComp[:]) {
-			if _, ok := publist[hashComp]; ok {
+			hasher.write(pubKey.SerializeCompressed(), &hashComp)
+			localChecked++
+			if lookup(hashComp, publist, filter) {
 				localMatched++
 				wif, _ := btcutil.NewWIF(privKey, net, true)
 				addr, _ := btcutil.NewAddressPubKeyHash(hashComp[:], net)
 				matches <- fmt.Sprintf("wif=%s address=%s\n", wif.String(), addr.EncodeAddress())
 			}
-		}
 
-		// Uncompressed address (pre-HD / early wallets).
-		hUncomp := btcutil.Hash160(pubKey.SerializeUncompressed())
-		var hashUncomp addrHash
-		copy(hashUncomp[:], hUncomp)
-		localChecked++
-		if filter.Test(hashUncomp[:]) {
-			if _, ok := publist[hashUncomp]; ok {
-				localMatched++
-				wif, _ := btcutil.NewWIF(privKey, net, false)
-				addr, _ := btcutil.NewAddressPubKeyHash(hashUncomp[:], net)
-				matches <- fmt.Sprintf("wif=%s address=%s\n", wif.String(), addr.EncodeAddress())
+			if checkUncompressed {
+				hasher.write(pubKey.SerializeUncompressed(), &hashUncomp)
+				localChecked++
+				if lookup(hashUncomp, publist, filter) {
+					localMatched++
+					wif, _ := btcutil.NewWIF(privKey, net, false)
+					addr, _ := btcutil.NewAddressPubKeyHash(hashUncomp[:], net)
+					matches <- fmt.Sprintf("wif=%s address=%s\n", wif.String(), addr.EncodeAddress())
+				}
 			}
 		}
 
@@ -476,6 +485,27 @@ func fileWriter(keyfile string, matches <-chan string, wg *sync.WaitGroup) {
 	}
 }
 
+// workerCounts returns how many raw and mnemonic workers to run.
+func workerCounts(wm workerMode, cores, rawCores, mnemonicCores int) (raw, mnemonic int) {
+	switch wm {
+	case modeMnemonic:
+		return 0, cores
+	case modeRaw:
+		return cores, 0
+	case modeBoth:
+		if rawCores > 0 || mnemonicCores > 0 {
+			if rawCores < 0 || mnemonicCores < 0 {
+				return 0, 0
+			}
+			return rawCores, mnemonicCores
+		}
+		// One mnemonic + one raw worker per CPU (same as legacy layout).
+		return cores, cores
+	default:
+		return 0, 0
+	}
+}
+
 // statsLogger prints throughput and totals every logInterval.
 func statsLogger(quit <-chan struct{}) {
 	ticker := time.NewTicker(logInterval)
@@ -507,6 +537,9 @@ func main() {
 	keyfile := flag.String("o", "found_keys.txt", "output file for found keys")
 	numAddresses := flag.Uint("n", defaultAddressesPerSeed, "addresses to check per mnemonic (amortises PBKDF2 cost)")
 	mode := flag.String("mode", string(modeBoth), "search mode: both, mnemonic, or raw")
+	rawCores := flag.Int("raw-cores", 0, "raw-key workers in both mode (0 = auto)")
+	mnemonicCores := flag.Int("mnemonic-cores", 0, "mnemonic workers in both mode (0 = auto)")
+	checkUncompressed := flag.Bool("uncompressed", true, "also check uncompressed P2PKH for raw keys")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -554,32 +587,35 @@ func main() {
 
 	go statsLogger(quit)
 
-	workersPerCore := 1
-	if wm == modeBoth {
-		workersPerCore = 2
+	rawWorkers, mnemonicWorkers := workerCounts(wm, *cores, *rawCores, *mnemonicCores)
+	if rawWorkers+mnemonicWorkers < 1 {
+		fmt.Fprintf(os.Stderr, "no workers to run (check -c / -raw-cores / -mnemonic-cores / -mode)\n")
+		os.Exit(2)
 	}
-	fmt.Printf("Starting %d worker goroutines (%s mode)", *cores*workersPerCore, wm)
-	if wm == modeMnemonic || wm == modeBoth {
+	fmt.Printf("Starting %d worker goroutines (%s mode: %d raw, %d mnemonic)",
+		rawWorkers+mnemonicWorkers, wm, rawWorkers, mnemonicWorkers)
+	if mnemonicWorkers > 0 {
 		fmt.Printf(", %d addresses per mnemonic", *numAddresses)
+	}
+	if rawWorkers > 0 && !*checkUncompressed {
+		fmt.Print(", uncompressed raw checks off")
 	}
 	fmt.Println(".")
 
 	var workerWg sync.WaitGroup
-	for i := 0; i < *cores; i++ {
-		if wm == modeMnemonic || wm == modeBoth {
-			workerWg.Add(1)
-			go func() {
-				defer workerWg.Done()
-				worker(publist, filter, matches, uint32(*numAddresses), quit)
-			}()
-		}
-		if wm == modeRaw || wm == modeBoth {
-			workerWg.Add(1)
-			go func() {
-				defer workerWg.Done()
-				rawKeyWorker(publist, filter, matches, quit)
-			}()
-		}
+	for i := 0; i < mnemonicWorkers; i++ {
+		workerWg.Add(1)
+		go func() {
+			defer workerWg.Done()
+			worker(publist, filter, matches, uint32(*numAddresses), quit)
+		}()
+	}
+	for i := 0; i < rawWorkers; i++ {
+		workerWg.Add(1)
+		go func() {
+			defer workerWg.Done()
+			rawKeyWorker(publist, filter, matches, *checkUncompressed, quit)
+		}()
 	}
 
 	workerWg.Wait()
