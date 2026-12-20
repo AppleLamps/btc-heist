@@ -21,11 +21,33 @@ Brute-forces Bitcoin wallets by generating both random BIP39 mnemonics (BIP44 HD
 
 The address list is sourced from [loyce.club](http://addresses.loyce.club/) — a regularly updated dataset of all known funded Bitcoin addresses (~50 million entries).
 
+**Plain list (default)** — one address per line, ready for `-f`:
+
 ```bash
-make fetch
+make fetch          # same as make fetch-loyce
 ```
 
-This downloads `Bitcoin_addresses_LATEST.txt.gz` from `http://addresses.loyce.club/Bitcoin_addresses_LATEST.txt.gz`, decompresses it, and saves it as `Bitcoin_addresses_LATEST.txt` in the project root. The file is large (~1 GB uncompressed); loading it into the Bloom filter and map at startup takes a few seconds.
+This downloads `Bitcoin_addresses_LATEST.txt.gz`, decompresses it, and writes `Bitcoin_addresses_LATEST.txt` in the project root (~1 GB uncompressed).
+
+**Blockchair TSV with balances** — larger dump; extracts `1…`, `3…`, and `bc1…` rows into the same output file:
+
+```bash
+make fetch-blockchair
+```
+
+Uses `http://addresses.loyce.club/blockchair_bitcoin_addresses_and_balance_December_19_2026.tsv.gz` by default (`BLOCKCHAIR_URL` to override). The `.tsv.gz` is kept as `blockchair_bitcoin_addresses_latest.tsv.gz` (gitignored). Re-download with `FETCH_FORCE=1 make fetch-blockchair`.
+
+**Already have the Blockchair `.tsv.gz`?**
+
+```bash
+make extract-addresses FILE=blockchair_bitcoin_addresses_and_balance_December_19_2026.tsv.gz
+# or
+./scripts/extract-addresses-from-tsv.sh path/to/file.tsv.gz Bitcoin_addresses_LATEST.txt
+```
+
+Optional `MIN_BALANCE=100000000` (satoshis) skips lower-balance rows during extract.
+
+Loading the address file into the Bloom filter and map at startup takes a few seconds on modern hardware (longer for the Blockchair set).
 
 ### Download a prebuilt binary
 

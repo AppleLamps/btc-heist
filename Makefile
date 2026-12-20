@@ -11,7 +11,7 @@ COMMIT := $(shell (git rev-parse --short HEAD 2>/dev/null || echo ""))
 # Append -X flags to LDFLAGS
 LDFLAGS += -X '$(PKG).version=$(VERSION)' -X '$(PKG).commit=$(COMMIT)'
 
-.PHONY: build test clean mod fetch
+.PHONY: build test clean mod fetch fetch-loyce fetch-blockchair extract-addresses
 
 build: ## Builds btc-heist for your current platform
 	go build $(EXTRA_BUILD_FLAGS) -o bin/${BINARY_NAME} main.go
@@ -67,8 +67,17 @@ test:
 clean:
 	rm -rf bin/
 
-fetch:
+fetch: fetch-loyce ## Download loyce.club plain address list (default)
+
+fetch-loyce:
 	./scripts/fetch-addresses.sh
+
+fetch-blockchair: ## Download Blockchair TSV+gzip and extract addresses for -f
+	./scripts/fetch-blockchair-addresses.sh
+
+extract-addresses: ## Extract addresses from local Blockchair TSV; set FILE=path [.gz]
+	@test -n "$(FILE)" || (echo 'Usage: make extract-addresses FILE=blockchair.tsv.gz [OUT=Bitcoin_addresses_LATEST.txt]'; exit 1)
+	@./scripts/extract-addresses-from-tsv.sh "$(FILE)" $(if $(OUT),$(OUT),)
 
 mod:
 	go mod tidy

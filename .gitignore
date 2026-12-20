@@ -1,3 +1,5 @@
 bin/
 found_keys.txt
 Bitcoin_addresses_LATEST.txt
+blockchair_*.tsv.gz
+blockchair_bitcoin_addresses_latest.tsv.gz
