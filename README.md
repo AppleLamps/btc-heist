@@ -14,7 +14,7 @@ Brute-forces Bitcoin wallets by generating both random BIP39 mnemonics (BIP44 HD
 
 ### Prerequisites
 
-- Go 1.21+
+- Go 1.26+
 - `curl` and `gunzip` (standard on macOS/Linux)
 
 ### Download the address list
@@ -46,7 +46,7 @@ The binary is written to `bin/btc-heist`.
 ./bin/btc-heist
 ```
 
-By default it uses all available CPU cores and checks 50 derived addresses per mnemonic. Progress is printed every 5 seconds:
+By default it uses all available CPU cores, runs both BIP39 mnemonic search and raw private-key search, and checks 50 derived addresses per mnemonic. Progress is printed every 5 seconds:
 
 ```
 [5s] 42301 keys/s  total: 211505  matched: 0
@@ -55,11 +55,15 @@ By default it uses all available CPU cores and checks 50 derived addresses per m
 ## Options
 
 ```
-  -c int    number of CPU cores to use (default: all cores)
-  -f string file containing BTC addresses (default: Bitcoin_addresses_LATEST.txt)
-  -n uint   addresses to check per mnemonic (default: 50)
-  -o string output file for found keys (default: found_keys.txt)
+  -c int        number of CPU cores to use (default: all cores)
+  -f string     file containing BTC addresses (default: Bitcoin_addresses_LATEST.txt)
+  -mode string  search mode: both, mnemonic, or raw (default: both)
+  -n uint       addresses to check per mnemonic (default: 50)
+  -o string     output file for found keys (default: found_keys.txt)
+  -version      print version and exit
 ```
+
+Use `-mode mnemonic` or `-mode raw` when you want to dedicate all worker goroutines to one strategy (roughly doubles throughput for that path vs splitting workers across both).
 
 ## Output
 

@@ -18,10 +18,26 @@ import (
 	"github.com/bits-and-blooms/bloom/v3"
 	btcec "github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil"
+	"github.com/btcsuite/btcd/btcutil/base58"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
 	bip39 "github.com/tyler-smith/go-bip39"
 	"golang.org/x/exp/mmap"
+)
+
+// Injected at link time via Makefile LDFLAGS (-X).
+var (
+	version = "dev"
+	commit  = "unknown"
+)
+
+// workerMode selects which search strategies to run.
+type workerMode string
+
+const (
+	modeBoth     workerMode = "both"
+	modeMnemonic workerMode = "mnemonic"
+	modeRaw      workerMode = "raw"
 )
 
 // addrHash stores the raw 20-byte Hash160 of a public key, used as a compact
@@ -29,9 +45,13 @@ import (
 type addrHash [20]byte
 
 const (
-	// bloomEstimate is sized above the ~50M addresses in the loyce.club dataset.
-	bloomEstimate = 100_000_000
-	bloomFPRate   = 0.0001 // 0.01% false positive rate
+	// bloomEstimateFallback is used when the address file cannot be scanned for
+	// a line count (should not happen for normal mmap-backed files).
+	bloomEstimateFallback = 100_000_000
+	bloomFPRate           = 0.0001 // 0.01% false positive rate
+
+	// mmapReadChunk is the buffer size when streaming an mmapped file by line.
+	mmapReadChunk = 8 * 1024 * 1024
 
 	logInterval  = 5 * time.Second
 	matchChanBuf = 64
@@ -62,6 +82,131 @@ func newFastRNG() *mrand.ChaCha8 {
 	return mrand.NewChaCha8(seed)
 }
 
+// countMmapNewlines returns the number of newline-delimited records in r.
+func countMmapNewlines(r *mmap.ReaderAt) int {
+	if r.Len() == 0 {
+		return 0
+	}
+	buf := make([]byte, mmapReadChunk)
+	var count int
+	var off int64
+	for {
+		n, err := r.ReadAt(buf, off)
+		if n == 0 {
+			break
+		}
+		for _, b := range buf[:n] {
+			if b == '\n' {
+				count++
+			}
+		}
+		off += int64(n)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return bloomEstimateFallback
+		}
+	}
+	if count == 0 {
+		return bloomEstimateFallback
+	}
+	// Size slightly above actual count for duplicates and skipped lines.
+	return count + count/20
+}
+
+// scriptHashFromLine extracts the 20-byte script hash for a single address line.
+// P2PKH (1…) and P2SH (3…) use a fast base58check path; everything else falls
+// back to btcutil.DecodeAddress (e.g. bech32).
+func scriptHashFromLine(line []byte, net *chaincfg.Params) (addrHash, bool) {
+	line = bytesTrimLine(line)
+	if len(line) == 0 {
+		return addrHash{}, false
+	}
+	switch line[0] {
+	case '1', '3':
+		wantVer := byte(0x00)
+		if line[0] == '3' {
+			wantVer = 0x05
+		}
+		payload, ver, err := base58.CheckDecode(string(line))
+		if err != nil || ver != wantVer || len(payload) != 20 {
+			return addrHash{}, false
+		}
+		var h addrHash
+		copy(h[:], payload)
+		return h, true
+	default:
+		decoded, err := btcutil.DecodeAddress(string(line), net)
+		if err != nil {
+			return addrHash{}, false
+		}
+		sa := decoded.ScriptAddress()
+		if len(sa) != 20 {
+			return addrHash{}, false
+		}
+		var h addrHash
+		copy(h[:], sa)
+		return h, true
+	}
+}
+
+func bytesTrimLine(b []byte) []byte {
+	for len(b) > 0 && (b[0] == ' ' || b[0] == '\t') {
+		b = b[1:]
+	}
+	for len(b) > 0 && (b[len(b)-1] == '\r' || b[len(b)-1] == ' ' || b[len(b)-1] == '\t') {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+// forEachMmapLine invokes fn for every line in the memory-mapped file.
+func forEachMmapLine(r *mmap.ReaderAt, fn func(line []byte) error) error {
+	if r.Len() == 0 {
+		return nil
+	}
+	buf := make([]byte, mmapReadChunk)
+	var carry []byte
+	var off int64
+	for {
+		n, err := r.ReadAt(buf, off)
+		if n == 0 {
+			break
+		}
+		data := buf[:n]
+		if len(carry) > 0 {
+			data = append(carry, data...)
+			carry = carry[:0]
+		}
+		start := 0
+		for i, b := range data {
+			if b == '\n' {
+				if i > start {
+					if err := fn(data[start:i]); err != nil {
+						return err
+					}
+				}
+				start = i + 1
+			}
+		}
+		if start < len(data) {
+			carry = append(carry, data[start:]...)
+		}
+		off += int64(n)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if len(carry) > 0 {
+		return fn(carry)
+	}
+	return nil
+}
+
 // loadAddresses memory-maps filename and populates a map and Bloom filter
 // keyed on the raw 20-byte Hash160 extracted from each address. Using binary
 // keys avoids base58 encoding in the hot path and reduces bloom hash input size.
@@ -72,38 +217,26 @@ func loadAddresses(filename string) (map[addrHash]struct{}, *bloom.BloomFilter, 
 	}
 	defer r.Close()
 
-	sr := io.NewSectionReader(r, 0, int64(r.Len()))
-	scanner := bufio.NewScanner(sr)
-	// 4 MB read buffer — reduces the number of Read calls over the large file.
-	scanner.Buffer(make([]byte, 4*1024*1024), bufio.MaxScanTokenSize)
-
 	net := &chaincfg.MainNetParams
-	filter := bloom.NewWithEstimates(bloomEstimate, bloomFPRate)
-	// Pre-allocate near the expected dataset size to avoid repeated rehashing.
-	publist := make(map[addrHash]struct{}, bloomEstimate)
+	estimate := countMmapNewlines(r)
+	if estimate < 1 {
+		estimate = 1
+	}
+	filter := bloom.NewWithEstimates(uint(estimate), bloomFPRate)
+	publist := make(map[addrHash]struct{}, estimate)
 
 	var skipped int
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			continue
-		}
-		decoded, err := btcutil.DecodeAddress(line, net)
-		if err != nil {
+	err = forEachMmapLine(r, func(line []byte) error {
+		h, ok := scriptHashFromLine(line, net)
+		if !ok {
 			skipped++
-			continue
+			return nil
 		}
-		sa := decoded.ScriptAddress()
-		if len(sa) != 20 {
-			skipped++
-			continue
-		}
-		var h addrHash
-		copy(h[:], sa)
 		publist[h] = struct{}{}
 		filter.Add(h[:])
-	}
-	if err := scanner.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, nil, fmt.Errorf("scan %s: %w", filename, err)
 	}
 	if skipped > 0 {
@@ -373,7 +506,28 @@ func main() {
 	addressFile := flag.String("f", "Bitcoin_addresses_LATEST.txt", "file containing BTC addresses")
 	keyfile := flag.String("o", "found_keys.txt", "output file for found keys")
 	numAddresses := flag.Uint("n", defaultAddressesPerSeed, "addresses to check per mnemonic (amortises PBKDF2 cost)")
+	mode := flag.String("mode", string(modeBoth), "search mode: both, mnemonic, or raw")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("btc-heist %s (%s)\n", version, commit)
+		return
+	}
+
+	wm := workerMode(*mode)
+	switch wm {
+	case modeBoth, modeMnemonic, modeRaw:
+	default:
+		fmt.Fprintf(os.Stderr, "invalid -mode %q (want both, mnemonic, or raw)\n", *mode)
+		os.Exit(2)
+	}
+
+	if *cores < 1 {
+		fmt.Fprintf(os.Stderr, "-c must be at least 1\n")
+		os.Exit(2)
+	}
+	runtime.GOMAXPROCS(*cores)
 
 	fmt.Printf("Loading %q...\n", *addressFile)
 	publist, filter, err := loadAddresses(*addressFile)
@@ -400,19 +554,32 @@ func main() {
 
 	go statsLogger(quit)
 
-	fmt.Printf("Starting %d workers, %d addresses per mnemonic.\n", *cores, *numAddresses)
+	workersPerCore := 1
+	if wm == modeBoth {
+		workersPerCore = 2
+	}
+	fmt.Printf("Starting %d worker goroutines (%s mode)", *cores*workersPerCore, wm)
+	if wm == modeMnemonic || wm == modeBoth {
+		fmt.Printf(", %d addresses per mnemonic", *numAddresses)
+	}
+	fmt.Println(".")
 
 	var workerWg sync.WaitGroup
 	for i := 0; i < *cores; i++ {
-		workerWg.Add(2)
-		go func() {
-			defer workerWg.Done()
-			worker(publist, filter, matches, uint32(*numAddresses), quit)
-		}()
-		go func() {
-			defer workerWg.Done()
-			rawKeyWorker(publist, filter, matches, quit)
-		}()
+		if wm == modeMnemonic || wm == modeBoth {
+			workerWg.Add(1)
+			go func() {
+				defer workerWg.Done()
+				worker(publist, filter, matches, uint32(*numAddresses), quit)
+			}()
+		}
+		if wm == modeRaw || wm == modeBoth {
+			workerWg.Add(1)
+			go func() {
+				defer workerWg.Done()
+				rawKeyWorker(publist, filter, matches, quit)
+			}()
+		}
 	}
 
 	workerWg.Wait()

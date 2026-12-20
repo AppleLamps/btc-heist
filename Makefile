@@ -65,7 +65,7 @@ test:
 	go test ./...
 
 clean:
-	rm -f $(BINARY_NAME)
+	rm -rf bin/
 
 fetch:
 	./scripts/fetch-addresses.sh

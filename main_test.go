@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/exp/mmap"
+
 	"github.com/bits-and-blooms/bloom/v3"
 	btcec "github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil"
@@ -46,6 +48,57 @@ func mustDecodeAddrHash(t *testing.T, addr string) addrHash {
 	var h addrHash
 	copy(h[:], decoded.ScriptAddress())
 	return h
+}
+
+// ── scriptHashFromLine / mmap helpers ─────────────────────────────────────────
+
+func TestScriptHashFromLine_P2PKH(t *testing.T) {
+	net := &chaincfg.MainNetParams
+	addr := "1LqBGSKuX5yYUonjxT5qGfpUsXKYYWeabA"
+	h, ok := scriptHashFromLine([]byte(addr), net)
+	if !ok {
+		t.Fatal("expected P2PKH fast path to succeed")
+	}
+	want := mustDecodeAddrHash(t, addr)
+	if h != want {
+		t.Fatalf("fast path hash mismatch")
+	}
+}
+
+func TestScriptHashFromLine_P2SH(t *testing.T) {
+	net := &chaincfg.MainNetParams
+	addr := "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy"
+	h, ok := scriptHashFromLine([]byte(addr), net)
+	if !ok {
+		t.Fatal("expected P2SH fast path to succeed")
+	}
+	want := mustDecodeAddrHash(t, addr)
+	if h != want {
+		t.Fatalf("fast path hash mismatch")
+	}
+}
+
+func TestForEachMmapLine(t *testing.T) {
+	path := writeTempFile(t, "alpha\nbeta\n\ngamma\n")
+	r, err := mmap.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	var lines []string
+	if err := forEachMmapLine(r, func(line []byte) error {
+		line = bytesTrimLine(line)
+		if len(line) > 0 {
+			lines = append(lines, string(line))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 3 {
+		t.Fatalf("got lines %v, want 3 non-empty", lines)
+	}
 }
 
 // ── loadAddresses ────────────────────────────────────────────────────────────
